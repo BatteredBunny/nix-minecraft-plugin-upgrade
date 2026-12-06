@@ -1,61 +1,87 @@
-use std::fmt;
-
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
+use reqwest::Client;
+use serde::Deserialize;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct FileHashes {
-    pub sha512: String,
+const API_BASE: &str = "https://api.modrinth.com/v2";
+
+#[derive(Debug, Deserialize)]
+struct FileHashes {
+    sha512: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct ProjectFile {
-    pub filename: String,
-    pub url: String,
-    pub hashes: FileHashes,
+    filename: String,
+    url: String,
+    hashes: FileHashes,
+    #[serde(default)]
+    primary: bool,
 }
 
-impl fmt::Display for ProjectFile {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(
-            f,
-            "  \"plugins/{}\" = pkgs.fetchurl {{ url = \"{}\"; sha512 = \"{}\"; }};",
-            self.filename, self.url, self.hashes.sha512
-        )
-    }
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum VersionType {
+    Release,
+    Beta,
+    Alpha,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ProjectVersion {
-    pub files: Vec<ProjectFile>,
-    pub version_type: String,
+#[derive(Debug, Deserialize)]
+struct ProjectVersion {
+    files: Vec<ProjectFile>,
+    version_type: VersionType,
+}
+
+pub fn client() -> Result<Client> {
+    Client::builder()
+        .user_agent(concat!(
+            env!("CARGO_PKG_NAME"),
+            "/",
+            env!("CARGO_PKG_VERSION"),
+            " (",
+            env!("CARGO_PKG_REPOSITORY"),
+            ")"
+        ))
+        .build()
+        .context("Failed to build HTTP client")
 }
 
 pub async fn fetch_project_file(
-    project: String,
+    client: &Client,
+    project: &str,
     loader: &str,
     game_version: &str,
     all_versions: bool,
 ) -> Result<ProjectFile> {
-    let url = format!(
-        "https://api.modrinth.com/v2/project/{project}/version?loaders=[\"{loader}\"]&game_versions=[\"{game_version}\"]",
-    );
-
-    reqwest::get(&url)
+    let versions: Vec<ProjectVersion> = client
+        .get(format!("{API_BASE}/project/{project}/version"))
+        .query(&[
+            ("loaders", format!(r#"["{loader}"]"#)),
+            ("game_versions", format!(r#"["{game_version}"]"#)),
+        ])
+        .send()
         .await
         .context("Failed to fetch from Modrinth API")?
         .error_for_status()?
-        .json::<Vec<ProjectVersion>>()
+        .json()
         .await
-        .context("Failed to parse response from Modrinth API")?
-        .iter()
-        .find(|version| match all_versions {
-            true => true,
-            false => version.version_type == "release", // Finds first versions thats type of "release"
-        })
+        .context("Failed to parse response from Modrinth API")?;
+
+    let mut files = versions
+        .into_iter()
+        .find(|version| all_versions || version.version_type == VersionType::Release)
         .context("No matching versions found")?
-        .files
-        .first()
-        .cloned()
-        .context("No version file found")
+        .files;
+
+    match files.iter().position(|file| file.primary) {
+        Some(index) => Ok(files.swap_remove(index)),
+        None => files.into_iter().next().context("No version file found"),
+    }
+}
+
+pub fn nix_entry(file: &ProjectFile) -> String {
+    format!(
+        r#"  "plugins/{}" = pkgs.fetchurl {{ url = "{}"; sha512 = "{}"; }};"#,
+        file.filename, file.url, file.hashes.sha512
+    )
 }

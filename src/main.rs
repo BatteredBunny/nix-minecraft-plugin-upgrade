@@ -1,22 +1,41 @@
+use std::{
+    env, fs,
+    io::{self, Write},
+    path::PathBuf,
+};
+
 use anyhow::{Context, Result};
-use clap::Parser;
-use itertools::Itertools;
-use modrinth::fetch_project_file;
-use std::env;
-use std::io::Write;
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
+use futures_util::future::try_join_all;
 
 mod modrinth;
 
 /// Basic program that generates list of plugin versions that can be used with nix-minecraft
 #[derive(Parser, Debug)]
-#[command(author, version, about)]
-struct Args {
+#[command(author, version, about, args_conflicts_with_subcommands = true)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
+    #[command(flatten)]
+    generate: Option<GenerateArgs>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Print shell completions to stdout
+    Completions { shell: Shell },
+}
+
+#[derive(clap::Args, Debug)]
+struct GenerateArgs {
     /// Loader type, examples: paper, fabric, bukkit
-    #[arg(short, long, required = true, default_value_t = String::from("paper"))]
+    #[arg(short, long, default_value = "paper")]
     loader: String,
 
     /// Game version, example: 1.21.1
-    #[arg(short, long, required = true)]
+    #[arg(short, long)]
     game_version: String,
 
     /// Project IDs, either id or slug from the website
@@ -24,45 +43,67 @@ struct Args {
     project: Vec<String>,
 
     /// Include all versions, by default only release versions are fetched
-    #[arg(long, default_value_t = false)]
+    #[arg(long)]
     all_versions: bool,
 
     /// File to write output to
     #[arg(short, long)]
-    file: Option<String>,
+    file: Option<PathBuf>,
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let args = Args::parse();
-
-    let mut plugins = Vec::new();
-    for project in &args.project {
-        let file = fetch_project_file(
-            project.to_string(),
-            &args.loader,
-            &args.game_version,
-            args.all_versions,
-        )
-        .await
-        .context("Failed to fetch project file")?;
-        plugins.push(format!("{file}"));
+    let cli = Cli::parse();
+    match (cli.command, cli.generate) {
+        (Some(Command::Completions { shell }), _) => {
+            let mut cmd = Cli::command();
+            let name = cmd.get_name().to_owned();
+            clap_complete::generate(shell, &mut cmd, name, &mut io::stdout());
+            Ok(())
+        }
+        (None, Some(args)) => generate(args).await,
+        (None, None) => Ok(Cli::command().print_help()?),
     }
+}
 
-    let cli_args = env::args().skip(1).join(" ");
-    let plugin_lines = plugins.join("\n");
+async fn generate(args: GenerateArgs) -> Result<()> {
+    let client = modrinth::client()?;
 
+    let files = try_join_all(args.project.iter().map(|project| {
+        let (client, args) = (&client, &args);
+        async move {
+            modrinth::fetch_project_file(
+                client,
+                project,
+                &args.loader,
+                &args.game_version,
+                args.all_versions,
+            )
+            .await
+            .with_context(|| format!("Failed to fetch project file for {project:?}"))
+        }
+    }))
+    .await?;
+
+    let cli_args = env::args().skip(1).collect::<Vec<_>>().join(" ");
+    let plugin_lines = files
+        .iter()
+        .map(modrinth::nix_entry)
+        .collect::<Vec<_>>()
+        .join("\n");
     let output = format!(
-        r#"# auto generated with nix-minecraft-plugin-upgrade {cli_args}
-{{ pkgs, ... }}: {{
-{plugin_lines}
-}}
-"#
+        "# auto generated with nix-minecraft-plugin-upgrade {cli_args}\n\
+         {{ pkgs, ... }}: {{\n\
+         {plugin_lines}\n\
+         }}\n"
     );
 
     match args.file {
-        Some(file) => std::fs::write(file, output).context("Failed to write file")?,
-        _ => std::io::stdout().write_all(output.as_bytes())?,
+        Some(path) => fs::write(&path, output)
+            .with_context(|| format!("Failed to write {}", path.display()))?,
+        None => io::stdout()
+            .write_all(output.as_bytes())
+            .context("Failed to write to stdout")?,
     }
 
     Ok(())

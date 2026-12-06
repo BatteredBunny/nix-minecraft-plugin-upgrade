@@ -1,13 +1,17 @@
 {
-  pkgs,
-  lib ? pkgs.lib,
+  lib,
   rustPlatform,
+  installShellFiles,
+  stdenv,
   pkg-config,
-  openssl,
+  aws-lc,
 }:
+let
+  cargoToml = lib.importTOML ./Cargo.toml;
+in
 rustPlatform.buildRustPackage {
-  name = "nix-minecraft-plugin-upgrade";
-  version = "0.2.2";
+  pname = cargoToml.package.name;
+  inherit (cargoToml.package) version;
 
   cargoLock.lockFile = ./Cargo.lock;
 
@@ -15,16 +19,23 @@ rustPlatform.buildRustPackage {
 
   nativeBuildInputs = [
     pkg-config
+    installShellFiles
   ];
 
-  buildInputs = [
-    openssl
-  ];
+  buildInputs = [ aws-lc ];
 
-  meta = with lib; {
-    description = "Basic program that generates list of plugin versions that can be used with nix-minecraft";
+  postInstall = lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+    installShellCompletion --cmd nix-minecraft-plugin-upgrade \
+      --bash <($out/bin/nix-minecraft-plugin-upgrade completions bash) \
+      --fish <($out/bin/nix-minecraft-plugin-upgrade completions fish) \
+      --zsh <($out/bin/nix-minecraft-plugin-upgrade completions zsh)
+  '';
+
+  meta = {
+    inherit (cargoToml.package) description;
+    homepage = cargoToml.package.repository;
+    license = lib.licenses.gpl3Only;
     mainProgram = "nix-minecraft-plugin-upgrade";
-    license = licenses.gpl3Only;
-    platforms = platforms.all;
+    platforms = lib.platforms.all;
   };
 }

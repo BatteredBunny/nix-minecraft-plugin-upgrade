@@ -7,7 +7,12 @@ Personally i use it on my server to automate upgrading the plugins used
 ```
 Basic program that generates list of plugin versions that can be used with nix-minecraft
 
-Usage: nix-minecraft-plugin-upgrade [OPTIONS] --loader <LOADER> --game-version <GAME_VERSION> --project <PROJECT>
+Usage: nix-minecraft-plugin-upgrade [OPTIONS] --game-version <GAME_VERSION> --project <PROJECT>
+       nix-minecraft-plugin-upgrade <COMMAND>
+
+Commands:
+  completions  Print shell completions to stdout
+  help         Print this message or the help of the given subcommand(s)
 
 Options:
   -l, --loader <LOADER>              Loader type, examples: paper, fabric, bukkit [default: paper]
